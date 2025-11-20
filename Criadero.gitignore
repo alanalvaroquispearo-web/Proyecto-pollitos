@@ -1,0 +1,252 @@
+#include <WiFi.h>
+#include <DHT22.h>  
+#include <ESP32Servo.h>  // Librería compatible con ESP32
+
+// 🔐 WiFi
+const char* ssid = "Einer";
+const char* password = "ANAPOL3312";
+
+// 🌐 Servidor web
+WiFiServer server(80);
+
+// 🔌 Relés
+const int relay1 = 26;
+const int relay2 = 27;
+const int relay3 = 14;
+const int relay4 = 25;
+const int relayBomba = 18;
+
+// ⚙️ Servo MG995
+Servo servo;
+const int servoPin = 5;
+
+// 🌡️ Sensor DHT22
+#define pinDATA 32
+DHT22 dht22(pinDATA);
+
+// ⚙️ Temperaturas automáticas
+const float TEMP_BAJA = 22.0;
+const float TEMP_ALTA = 30.0;
+
+// 🔄 Estado del servo
+bool servoActivo = false;
+
+// ⏱️ Variables de tiempo
+int tiempoBomba = 5;    // segundos, valor por defecto
+int tiempoServo = 2;    // segundos, valor por defecto
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(relay1, OUTPUT);
+  pinMode(relay2, OUTPUT);
+  pinMode(relay3, OUTPUT);
+  pinMode(relay4, OUTPUT);
+  pinMode(relayBomba, OUTPUT);
+
+  digitalWrite(relay1, HIGH);
+  digitalWrite(relay2, HIGH);
+  digitalWrite(relay3, HIGH);
+  digitalWrite(relay4, HIGH);
+  digitalWrite(relayBomba, HIGH);
+
+  // 🌀 Servo
+  servo.attach(servoPin);
+  servo.write(0);
+  Serial.println("✅ Servo listo en pin 5.");
+
+  // 🌐 WiFi
+  Serial.print("Conectando a ");
+  Serial.println(ssid);
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\n✅ WiFi conectado!");
+  Serial.print("📶 IP: ");
+  Serial.println(WiFi.localIP());
+  server.begin();
+}
+
+// 🔄 Mover servo a un ángulo específico y regresar, con tiempo configurable
+void moverServo(int grados, int segundos) {
+  servoActivo = true;
+  Serial.printf("🔄 Servo girando a %d° por %d segundos...\n", grados, segundos);
+  for (int pos = 0; pos <= grados; pos += 5) {
+    servo.write(pos);
+    delay(15);
+  }
+  delay(segundos * 1000); // Mantener el ángulo
+  for (int pos = grados; pos >= 0; pos -= 5) {
+    servo.write(pos);
+    delay(15);
+  }
+  servoActivo = false;
+  Serial.println("✅ Servo regresó a 0°.");
+}
+
+// 🔄 Activar bomba por tiempo
+void activarBomba(int segundos) {
+  Serial.printf("💧 Bomba encendida por %d segundos...\n", segundos);
+  digitalWrite(relayBomba, LOW);
+  delay(segundos * 1000);
+  digitalWrite(relayBomba, HIGH);
+  Serial.println("💤 Bomba apagada.");
+}
+
+void loop() {
+  float temp = dht22.getTemperature();
+  float hum = dht22.getHumidity();
+
+  // 🔥 Control automático de bombillas
+  if (!isnan(temp)) {
+    if (temp < TEMP_BAJA) {
+      digitalWrite(relay1, LOW);
+      digitalWrite(relay2, LOW);
+      digitalWrite(relay3, LOW);
+      digitalWrite(relay4, LOW);
+    } else if (temp > TEMP_ALTA) {
+      digitalWrite(relay1, HIGH);
+      digitalWrite(relay2, HIGH);
+      digitalWrite(relay3, HIGH);
+      digitalWrite(relay4, HIGH);
+    }
+  }
+
+  WiFiClient client = server.available();
+  if (!client) return;
+
+  String request = client.readStringUntil('\r');
+  client.flush();
+
+  // 🌡️ Datos en JSON
+  if (request.indexOf("/data") != -1) {
+    client.println("HTTP/1.1 200 OK");
+    client.println("Content-Type: application/json");
+    client.println("Connection: close");
+    client.println();
+    client.print("{\"temperatura\":");
+    client.print(isnan(temp) ? 0 : temp, 1);
+    client.print(",\"humedad\":");
+    client.print(isnan(hum) ? 0 : hum, 1);
+    client.print(",\"servoActivo\":");
+    client.print(servoActivo ? "true" : "false");
+    client.println("}");
+    client.stop();
+    return;
+  }
+
+  // 💦 Bomba con tiempo
+  if (request.indexOf("/bomba?") != -1) {
+    int pos = request.indexOf("tiempo=");
+    if (pos != -1) {
+      tiempoBomba = request.substring(pos + 7).toInt();
+      activarBomba(tiempoBomba);
+    }
+  }
+
+  // 💦 Bomba ON/OFF manual
+  if (request.indexOf("/bomba_on") != -1) digitalWrite(relayBomba, LOW);
+  if (request.indexOf("/bomba_off") != -1) digitalWrite(relayBomba, HIGH);
+
+  // 🌀 Servo con tiempo
+  if (request.indexOf("/servo25?") != -1) {
+    int pos = request.indexOf("tiempo=");
+    if (pos != -1) {
+      tiempoServo = request.substring(pos + 7).toInt();
+      moverServo(25, tiempoServo);
+    } else {
+      moverServo(25, tiempoServo); // usa valor por defecto
+    }
+  }
+
+  // 💡 Relés
+  if (request.indexOf("/relay1_on") != -1) digitalWrite(relay1, LOW);
+  if (request.indexOf("/relay1_off") != -1) digitalWrite(relay1, HIGH);
+  if (request.indexOf("/relay2_on") != -1) digitalWrite(relay2, LOW);
+  if (request.indexOf("/relay2_off") != -1) digitalWrite(relay2, HIGH);
+  if (request.indexOf("/relay3_on") != -1) digitalWrite(relay3, LOW);
+  if (request.indexOf("/relay3_off") != -1) digitalWrite(relay3, HIGH);
+  if (request.indexOf("/relay4_on") != -1) digitalWrite(relay4, LOW);
+  if (request.indexOf("/relay4_off") != -1) digitalWrite(relay4, HIGH);
+  if (request.indexOf("/all_on") != -1) {
+    digitalWrite(relay1, LOW);
+    digitalWrite(relay2, LOW);
+    digitalWrite(relay3, LOW);
+    digitalWrite(relay4, LOW);
+  }
+  if (request.indexOf("/all_off") != -1) {
+    digitalWrite(relay1, HIGH);
+    digitalWrite(relay2, HIGH);
+    digitalWrite(relay3, HIGH);
+    digitalWrite(relay4, HIGH);
+  }
+
+  // 🌐 Página Web
+  client.println("HTTP/1.1 200 OK");
+  client.println("Content-type:text/html");
+  client.println("Connection: close");
+  client.println();
+  client.println("<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Gallinet</title>");
+  client.println("<style>");
+  client.println("body {background:linear-gradient(to bottom,#fff8dc,#fffae3);text-align:center;font-family:Comic Sans MS,Arial;margin:0;padding:0;}");
+  client.println("h1 {color:#ff6600;font-size:42px;text-shadow:3px 3px #ffe066;}");
+  client.println("h2 {color:#ff4500;font-size:28px;text-shadow:2px 2px #ffd700;}");
+  client.println("h3 {color:#008000;font-size:22px;}");
+  client.println("button {background:linear-gradient(to bottom,#ffd700,#ffb800);color:#333;padding:14px 28px;font-size:20px;border:none;border-radius:16px;margin:8px;cursor:pointer;box-shadow:3px 3px 10px rgba(0,0,0,0.2);transition:0.3s;}");
+  client.println("button.off {background:linear-gradient(to bottom,#ff6347,#e62e00);color:white;}");
+  client.println(".pollito {font-size:60px;animation:bounce 1s infinite alternate;}");
+  client.println("@keyframes bounce {0%{transform:translateY(0);}100%{transform:translateY(-20px);}}");
+  client.println("</style>");
+  client.println("<script>");
+  client.println("function actualizarDatos(){fetch('/data').then(r=>r.json()).then(d=>{");
+  client.println("document.getElementById('temp').innerText=d.temperatura.toFixed(1)+' °C';");
+  client.println("document.getElementById('hum').innerText=d.humedad.toFixed(1)+' %';");
+  client.println("document.getElementById('servoEstado').innerText=d.servoActivo ? '🔄 Servo girando...' : '✅ Servo en reposo';");
+  client.println("});}");
+  client.println("setInterval(actualizarDatos,1000);window.onload=actualizarDatos;");
+  client.println("function bombaTiempo(){let t=document.getElementById('tiempoBomba').value; fetch('/bomba?tiempo='+t);}");
+  client.println("function servoTiempo(){let t=document.getElementById('tiempoServo').value; fetch('/servo25?tiempo='+t);}");
+  client.println("</script></head><body>");
+
+  // 🐥 Título con eslogan
+  client.println("<h1>🐥🐣 Gallinet 🐥🐣</h1>");
+  client.println("<h3>La granja más conectada del barrio, porque hasta los pollitos quieren internet 🐔💻</h3>");
+  client.println("<div class='pollito'>🐤🐥🐣🐔</div>");
+
+  // 💡 Bombillas
+  client.println("<h2>Control de bombillas</h2>");
+  client.println("<p><a href=\"/relay1_on\"><button>Encender Bombilla 1</button></a>");
+  client.println("<a href=\"/relay1_off\"><button class='off'>Apagar</button></a></p>");
+  client.println("<p><a href=\"/relay2_on\"><button>Encender Bombilla 2</button></a>");
+  client.println("<a href=\"/relay2_off\"><button class='off'>Apagar</button></a></p>");
+  client.println("<p><a href=\"/relay3_on\"><button>Encender Bombilla 3</button></a>");
+  client.println("<a href=\"/relay3_off\"><button class='off'>Apagar</button></a></p>");
+  client.println("<p><a href=\"/relay4_on\"><button>Encender Bombilla 4</button></a>");
+  client.println("<a href=\"/relay4_off\"><button class='off'>Apagar</button></a></p>");
+  client.println("<p><a href=\"/all_on\"><button>💡 Encender TODAS</button></a>");
+  client.println("<a href=\"/all_off\"><button class='off'>💤 Apagar TODAS</button></a></p>");
+
+  // 🌀 Servo
+  client.println("<h2>Servo MG995</h2>");
+  client.println("<p><a href=\"/servo25\"><button>🔄 Giro 25°</button></a></p>");
+  client.println("<h3 id='servoEstado'>✅ Servo en reposo</h3>");
+
+  // 💦 Bomba
+  client.println("<h2>Bomba de Agua</h2>");
+  client.println("<p><a href=\"/bomba_on\"><button>💧 Encender Bomba</button></a>");
+  client.println("<a href=\"/bomba_off\"><button class='off'>💤 Apagar Bomba</button></a></p>");
+
+  // ⏱️ Control por tiempo
+  client.println("<h2>⏱️ Control por tiempo</h2>");
+  client.println("<p>Bomba de agua (segundos): <input type='number' id='tiempoBomba' value='5' min='1' max='60'><button onclick='bombaTiempo()'>💧 Activar Bomba</button></p>");
+  client.println("<p>Servo MG995 (segundos en 25°): <input type='number' id='tiempoServo' value='2' min='1' max='10'><button onclick='servoTiempo()'>🔄 Giro 25°</button></p>");
+
+  // 🌡️ Datos
+  client.println("<h2>🌡️ Temperatura: <span id='temp'>-- °C</span> | Humedad: <span id='hum'>-- %</span></h2>");
+  client.println("<p>💡 Control automático activo entre " + String(TEMP_BAJA) + "°C y " + String(TEMP_ALTA) + "°C</p>");
+  client.println("</body></html>");
+  client.println();
+  client.stop();
+}
